@@ -1943,7 +1943,7 @@ object DeltaOta {
      */
     private fun installFull(ctx: Context, id: String, prep: Prepared, old: GuestImage, paths: VmPaths, progress: (Msg) -> Unit): Result {
         progress(Msg("Importing the OTA", 0))
-        val importer = app.aemu.importer.Importer(ctx, { text, _ -> progress(Msg(text, 0)) }) { android.util.Log.i("aemu-ota", it) }
+        val importer = app.aemu.importer.Importer(ctx, { text, _ -> progress(Msg(text, 0)) }, log = { android.util.Log.i("aemu-ota", it) }) // Modified for AEmulator Plus (2026-12-10): named log, destinationParent follows it
         val fresh = importer.import(Uri.fromFile(prep.zip), prep.zip.name)
         val scratch = VmPaths(ctx, fresh.id)
         val aside = File(paths.dir, "ota-full-old")

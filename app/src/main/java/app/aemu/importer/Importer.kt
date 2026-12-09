@@ -70,11 +70,10 @@ import java.nio.file.StandardOpenOption
 class Importer(
     private val ctx: Context,
     private val onProgress: (String, Float) -> Unit,
-    /** Modified for AEmulator Plus (2026-12-09): a folder the person picked for this ROM (SD card / USB /
-     * anywhere), or null for internal storage. The ROM lands in `AEmulatorPlus/<name>-<id>/` inside it.
-     * Kept before [log] so trailing-lambda callers still bind to the log. */
-    private val destinationParent: File? = null,
     private val log: (String) -> Unit,
+    /** Modified for AEmulator Plus (2026-12-09): a folder the person picked for this ROM (SD card / USB /
+     * anywhere), or null for internal storage. The ROM lands in `AEmulatorPlus/<name>-<id>/` inside it. */
+    private val destinationParent: File? = null,
 ) {
     private lateinit var paths: VmPaths
     private lateinit var root: File
