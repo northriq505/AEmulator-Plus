@@ -20,9 +20,9 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
       - name: Unit tests (storage location)
-        run: ./gradlew :app:testDebugUnitTest --tests 'app.aemu.core.VmStorageTest' --tests 'app.aemu.core.VmDataResetTest' --console=plain
+        run: sh ./gradlew :app:testDebugUnitTest --tests 'app.aemu.core.VmStorageTest' --tests 'app.aemu.core.VmDataResetTest' --console=plain
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --console=plain
+        run: sh ./gradlew :app:assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: aemulator-plus-debug-apk
