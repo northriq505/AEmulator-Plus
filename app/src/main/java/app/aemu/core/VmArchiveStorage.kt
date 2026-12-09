@@ -57,13 +57,16 @@ internal object VmArchiveStorage {
         return SettingsImport(GuestImage.fromJson(json), json.optString("aessvmRomFingerprint"))
     }
 
-    fun restore(ctx: Context, uri: Uri, progress: (String) -> Unit): GuestImage {
+    fun restore(ctx: Context, uri: Uri, destinationParent: File? = null, name: String = "ROM",
+                progress: (String) -> Unit): GuestImage {
         VmStorageLease(ctx.filesDir).use { lease ->
             lease.acquire()
             GuestStorageWriters.requireIdle(ctx)
             val id = ImageStore.newId(ctx)
+            // Modified for AEmulator Plus (2026-12-09): restore into a picked folder when asked
+            if (destinationParent != null) ImageStore.prepareExternal(ctx, id, name, destinationParent)
             val paths = VmPaths(ctx, id)
-            check(paths.dir.mkdir())
+            if (!paths.isExternal) check(paths.dir.mkdir())
             try {
                 val rows = StringBuilder()
                 val json = (ctx.contentResolver.openInputStream(uri) ?: localizedError("Cannot open VM archive", R.string.err_cannot_open_vm_archive)).use { input ->

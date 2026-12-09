@@ -78,7 +78,8 @@ android {
             if (canSign) signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            applicationIdSuffix = ""
+            // Modified for AEmulator Plus (northriq505 fork, 2026-12-10): installs next to the publisher build
+            applicationIdSuffix = ".northriq"
             // тот же ключ, что у релиза: отладочная сборка ставится поверх без потери образов
             if (canSign) signingConfig = signingConfigs.getByName("release")
         }

@@ -122,6 +122,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -229,8 +230,22 @@ fun Library(model: LibraryModel) {
             }
         }
     }
+    // Modified for AEmulator Plus (2026-12-09): a picked firmware first asks where the ROM should live
+    // (internal, or a folder on an SD card / USB drive / anywhere); it can be moved later.
+    var pendingImport by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    var moveLocationFor by remember { mutableStateOf<GuestImage?>(null) }
+    val importFolderPicker = rememberFolderPicker { folder ->
+        val uris = pendingImport
+        pendingImport = null
+        if (folder != null && !uris.isNullOrEmpty()) model.import(uris, destinationParent = folder)
+    }
+    val moveFolderPicker = rememberFolderPicker { folder ->
+        val img = moveLocationFor
+        moveLocationFor = null
+        if (folder != null && img != null) model.move(img, folder)
+    }
     // built-in browser by default: sorting by date / size, and several files (system + boot, ...) become one machine
-    val pick = rememberFilePicker(multiple = true) { uris -> if (uris.isNotEmpty()) model.import(uris) }
+    val pick = rememberFilePicker(multiple = true) { uris -> if (uris.isNotEmpty()) pendingImport = uris }
     var settingsFor by remember { mutableStateOf<GuestImage?>(null) }
     var deleteFor by remember { mutableStateOf<GuestImage?>(null) }
     var resetFor by remember { mutableStateOf<GuestImage?>(null) }
@@ -386,6 +401,7 @@ fun Library(model: LibraryModel) {
                                 onReset = { resetFor = img },
                                 onDelete = { deleteFor = img },
                                 onMoveToFolder = { moveFor = img },
+                                onMoveLocation = { moveLocationFor = img },
                             )
                         }
                     }
@@ -397,7 +413,7 @@ fun Library(model: LibraryModel) {
                 if (view3d && images.isNotEmpty()) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                     .padding(start = 16.dp, end = 16.dp, bottom = 120.dp)) {
                     StorageAccessCard()
-                    if (!imp.active) FirmwareFolderCard(onImport = { f -> model.import(android.net.Uri.fromFile(f)) })
+                    if (!imp.active) FirmwareFolderCard(onImport = { f -> pendingImport = listOf(android.net.Uri.fromFile(f)) })
                     AnimatedVisibility(imp.active || imp.error != null || imp.done != null) {
                         Box(Modifier.padding(bottom = 12.dp)) {
                             ImportCard(imp, onCancel = model::cancelImport, onDismiss = model::dismissImport)
@@ -443,7 +459,7 @@ fun Library(model: LibraryModel) {
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
                     ) {
                         item { StorageAccessCard() }
-                        item { if (!imp.active) FirmwareFolderCard(onImport = { f -> model.import(android.net.Uri.fromFile(f)) }) }
+                        item { if (!imp.active) FirmwareFolderCard(onImport = { f -> pendingImport = listOf(android.net.Uri.fromFile(f)) }) }
                         item {
                             AnimatedVisibility(imp.active || imp.error != null || imp.done != null) {
                                 Box(Modifier.padding(bottom = 12.dp)) {
@@ -481,6 +497,7 @@ fun Library(model: LibraryModel) {
                                             onRename = { renameFor = img },
                                             onDelete = { deleteFor = img },
                                             onMoveToFolder = { moveFor = img },
+                                            onMoveLocation = { moveLocationFor = img },
                                             baseName = images.firstOrNull { it.id == img.baseId }?.name,
                                             active = img.id in activeVmIds,
                                             modifier = if (row.folderId != null) Modifier.border(2.dp, folderEdge, MaterialTheme.shapes.large) else Modifier,
@@ -496,6 +513,24 @@ fun Library(model: LibraryModel) {
         }
     }
 
+    pendingImport?.let { uris ->
+        StorageLocationDialog(
+            title = stringResource(R.string.storage_location_title),
+            currentPath = null,
+            onInternal = { pendingImport = null; model.import(uris) },
+            onChooseFolder = { importFolderPicker.launch() },
+            onDismiss = { pendingImport = null },
+        )
+    }
+    moveLocationFor?.let { img ->
+        StorageLocationDialog(
+            title = stringResource(R.string.storage_move_title, img.name),
+            currentPath = app.aemu.core.VmPaths(ctx, img.id).dir.path,
+            onInternal = { moveLocationFor = null; model.move(img, null) },
+            onChooseFolder = { moveFolderPicker.launch() },
+            onDismiss = { moveLocationFor = null },
+        )
+    }
     settingsFor?.let { img ->
         SettingsSheet(img, onDismiss = { settingsFor = null }, onSave = { s, name -> model.updateSettings(img, s, name); settingsFor = null })
     }
@@ -567,7 +602,7 @@ fun Library(model: LibraryModel) {
         onNewFolder = { addMenu = false; openNewFolder() })
     if (newHome && library) LibrarySheet(images.filter { it.baseId.isEmpty() }, onDismiss = { library = false },
         onImportFile = { library = false; pick.launch(arrayOf("*/*")) },
-        onImportFolder = { f -> library = false; model.import(android.net.Uri.fromFile(f)) },
+        onImportFolder = { f -> library = false; pendingImport = listOf(android.net.Uri.fromFile(f)) },
         onNewMachine = { library = false; containerFrom = it })
     containerFrom?.let { src -> ContainerDialog(src, images, onDismiss = { containerFrom = null },
         onCreate = { from, name, copy, settings -> containerFrom = null; model.clone(from, name, copy, settings) }) }
@@ -891,7 +926,7 @@ private fun ImportCard(s: ImportState, onCancel: () -> Unit, onDismiss: () -> Un
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun ImageCard(img: GuestImage, onStart: () -> Unit, onSettings: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit, onMoveToFolder: () -> Unit, baseName: String? = null, active: Boolean = false, modifier: Modifier = Modifier) {
+private fun ImageCard(img: GuestImage, onStart: () -> Unit, onSettings: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit, onMoveToFolder: () -> Unit, onMoveLocation: () -> Unit = {}, baseName: String? = null, active: Boolean = false, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val lowPowerLabel = stringResource(R.string.lpm_start)
     Card(modifier = modifier, shape = MaterialTheme.shapes.large, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
@@ -914,6 +949,10 @@ private fun ImageCard(img: GuestImage, onStart: () -> Unit, onSettings: () -> Un
 
                 AssistChip(onClick = {}, label = { Text("${img.settings.width}×${img.settings.height}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
                 AssistChip(onClick = {}, label = { Text(Formatter.formatShortFileSize(ctx, img.sizeBytes), maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                // Modified for AEmulator Plus (2026-12-09): the ROM lives in a picked folder that is not there now
+                val paths = remember(img.id, img.sizeBytes) { app.aemu.core.VmPaths(ctx, img.id) }
+                if (paths.isExternal && !paths.storageAvailable)
+                    AssistChip(onClick = {}, label = { Text(stringResource(R.string.storage_unavailable_chip), maxLines = 1, overflow = TextOverflow.Ellipsis) })
             }
             if (baseName != null) Text(stringResource(R.string.container_of, baseName), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -939,6 +978,7 @@ private fun ImageCard(img: GuestImage, onStart: () -> Unit, onSettings: () -> Un
                 FilledTonalIconButton(onClick = onSettings) { Icon(Icons.Rounded.Tune, stringResource(R.string.settings)) }
                 FilledTonalIconButton(onClick = onRename) { Icon(Icons.Rounded.Edit, stringResource(R.string.rename)) }
                 FilledTonalIconButton(onClick = onMoveToFolder) { Icon(Icons.Rounded.FolderOpen, stringResource(R.string.folder_move)) }
+                FilledTonalIconButton(onClick = onMoveLocation) { Icon(Icons.Rounded.SwapHoriz, stringResource(R.string.storage_move)) }
                 FilledTonalIconButton(onClick = onDelete) { Icon(Icons.Rounded.Delete, stringResource(R.string.delete)) }
             }
         }
@@ -989,5 +1029,43 @@ private fun HelpDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.ok)) } },
+    )
+}
+
+/**
+ * Added for AEmulator Plus (2026-12-09): where a ROM lives — internal storage, or a folder the person
+ * picks (SD card / USB / anywhere). Used before an import and to move an installed ROM.
+ */
+@Composable
+private fun StorageLocationDialog(
+    title: String,
+    currentPath: String?,
+    onInternal: () -> Unit,
+    onChooseFolder: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.FolderOpen, null) },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (currentPath != null) Text(
+                    stringResource(R.string.storage_current, currentPath),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(stringResource(R.string.storage_location_sub), style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        confirmButton = {
+            Button(onClick = onChooseFolder) { Text(stringResource(R.string.storage_choose_folder)) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = onInternal) { Text(stringResource(R.string.storage_internal)) }
+            }
+        },
     )
 }

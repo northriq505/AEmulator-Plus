@@ -2770,6 +2770,13 @@ open class VmActivity : ComponentActivity() {
          * False when every slot is taken.
          */
         fun start(ctx: Context, id: String, recovery: Boolean = false, lowPower: Boolean = false): Boolean {
+            // Modified for AEmulator Plus (2026-12-09): a ROM in a picked folder whose card/drive is
+            // out must say so, not boot into a missing tree (or recreate an empty one)
+            val paths = app.aemu.core.VmPaths(ctx, id)
+            if (paths.isExternal && !paths.storageAvailable && VmSlots.slotOf(ctx, id) == null) {
+                Toast.makeText(ctx, ctx.getString(R.string.err_storage_unavailable, paths.dir.path), Toast.LENGTH_LONG).show()
+                return false
+            }
             runCatching { TabRegistry.live(ctx) } // drops tabs of machines that are gone
             val running = VmSlots.slotOf(ctx, id) != null
             val slot = VmSlots.allocate(ctx, id)

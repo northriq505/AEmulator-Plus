@@ -51,6 +51,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         if (t.message == "cancelled") lctx.getString(R.string.import_cancelled) else t.userMessage(lctx)
 
     @Volatile private var cloneCancelled = false
+    @Volatile private var moveCancelled = false
 
     init { refresh() }
 
@@ -63,8 +64,9 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** [deleteWhenDone]: the file is a temporary download; it is removed once it was imported. */
     fun import(uri: Uri, deleteWhenDone: Boolean = false): Unit = import(listOf(uri), deleteWhenDone)
 
-    /** Several files make ONE machine: a system image together with its boot image, say. */
-    fun import(uris: List<Uri>, deleteWhenDone: Boolean = false) {
+    /** Several files make ONE machine: a system image together with its boot image, say.
+     * [destinationParent]: a folder the person picked for this ROM, or null for internal storage. */
+    fun import(uris: List<Uri>, deleteWhenDone: Boolean = false, destinationParent: File? = null) {
         if (uris.isEmpty() || _import.value.active) return
         val ctx = getApplication<Application>()
         val names = uris.map { displayName(it) }
@@ -73,7 +75,8 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
             val log = ArrayList<String>()
             val imp = Importer(ctx,
                 onProgress = { step, p -> _import.value = _import.value.copy(step = step, progress = if (p >= 0) p else _import.value.progress.takeIf { it >= 0 } ?: -1f) },
-                log = { s -> log.add(s); _import.value = _import.value.copy(log = log.takeLast(50)) })
+                log = { s -> log.add(s); _import.value = _import.value.copy(log = log.takeLast(50)) },
+                destinationParent = destinationParent)
             imp.chooser = PartitionChooser { prompt -> ask(prompt) }
             importer = imp
             try {
@@ -123,6 +126,31 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Modified for AEmulator Plus (2026-12-09): move an installed ROM to another place — a picked
+     * folder (SD card / USB / anywhere) or back to internal storage ([destinationParent] null).
+     * Progress and cancellation ride on the same card as an import.
+     */
+    fun move(img: GuestImage, destinationParent: File?) {
+        if (_import.value.active) return
+        val ctx = getApplication<Application>()
+        moveCancelled = false
+        _import.value = ImportState(active = true, file = img.name, step = lctx.getString(R.string.storage_moving), progress = 0f)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val moved = ImageStore.move(ctx, img, destinationParent, { moveCancelled }) { copied, total ->
+                    _import.value = _import.value.copy(
+                        step = lctx.getString(R.string.storage_moving),
+                        progress = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else -1f)
+                }
+                _import.value = _import.value.copy(active = false, done = moved,
+                    step = lctx.getString(R.string.storage_moved), progress = 1f)
+            } catch (t: Throwable) {
+                _import.value = _import.value.copy(active = false, error = failureText(t))
+            } finally { refresh() }
+        }
+    }
+
     /** Runs on the import thread: shows the question and waits for the answer (the position of an option, or CANCEL). */
     private fun ask(prompt: PartitionPrompt): Int {
         val answer = java.util.concurrent.CompletableFuture<Int>()
@@ -146,7 +174,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** The answer to [ImportState.choice]: the position of the option picked, or [PartitionChooser.CANCEL] to stop the import. */
     fun answerChoice(index: Int) { pendingChoice?.complete(index) }
 
-    fun cancelImport() { importer?.cancelled = true; cloneCancelled = true; pendingChoice?.complete(PartitionChooser.CANCEL) }
+    fun cancelImport() { importer?.cancelled = true; cloneCancelled = true; moveCancelled = true; pendingChoice?.complete(PartitionChooser.CANCEL) }
 
     /** A machine is running (each lives in a process of its own, see VmSlots); its files must not be changed under it. */
     fun vmRunning(): Boolean = app.aemu.core.VmSlots.anyAlive(getApplication<Application>())

@@ -14,14 +14,16 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 /** Caller holds storage lease and checks for orphan writers. Never follows links.
  * Failure may leave partially erased data; no backup or rollback is created. */
 internal object VmDataReset {
-    fun reset(images: File, id: String, inodeKey: (File) -> String) {
+    fun reset(images: File, id: String, storageDir: File? = null, inodeKey: (File) -> String) {
         require(id.matches(Regex("[a-z0-9]{6}")))
-        val dir = File(images, id)
+        val stub = File(images, id)
+        // Modified for AEmulator Plus (2026-12-09): the ROM may live in a picked folder; run/ stays internal
+        val dir = storageDir ?: stub
         val root = File(dir, "root")
-        for (f in listOf(images, dir, root))
+        for (f in listOf(images, stub, dir, root))
             require(!Files.isSymbolicLink(f.toPath()) && f.isDirectory) { "Unsafe image path" }
         val targets = listOf(File(root, "data"), File(root, "cache"),
-            File(root, "dhd.owners.seeded"), File(dir, "run"))
+            File(root, "dhd.owners.seeded"), File(stub, "run"))
         val removedKeys = HashSet<String>()
         for (target in targets) if (Files.exists(target.toPath(), NOFOLLOW_LINKS)) {
             Files.walkFileTree(target.toPath(), object : SimpleFileVisitor<Path>() {

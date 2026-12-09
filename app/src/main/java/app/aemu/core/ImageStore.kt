@@ -6,14 +6,25 @@ import android.system.Os
 import org.json.JSONObject
 import java.io.File
 
-/** Расположение файлов одного образа внутри песочницы приложения. */
+/**
+ * Расположение файлов одного образа.
+ *
+ * Modified for AEmulator Plus (2026-12-09): the big files may live in a folder the person picked
+ * (SD card / USB / anywhere) — see [VmStorageLocation]. The registry stub ([internalDir]: image.json,
+ * the location pointer and run/ with the host sockets and logs) always stays in internal storage, so
+ * the library still lists the ROM when the card is out. [dir] is the storage directory, wherever it is.
+ */
 class VmPaths(val ctx: Context, val id: String) {
-    val dir: File = File(ImageStore.imagesDir(ctx), id)
+    val internalDir: File = File(ImageStore.imagesDir(ctx), id)
+    val dir: File = VmStorageLocation.read(internalDir) ?: internalDir
+    val isExternal: Boolean get() = VmStorageLocation.canonical(dir) != VmStorageLocation.canonical(internalDir)
+    /** the picked folder is there and holds a guest tree (false: card out, folder deleted, ...) */
+    val storageAvailable: Boolean get() = dir.isDirectory && File(dir, "root").isDirectory
     /** дерево гостя: сюда смотрит qemu через -L */
     val root: File = File(dir, "root")
-    /** рабочий каталог: сокеты хоста, журналы, копии свойств */
-    val bin: File = File(dir, "run")
-    val meta: File = File(dir, "image.json")
+    /** рабочий каталог: сокеты хоста, журналы, копии свойств (always internal) */
+    val bin: File = File(internalDir, "run")
+    val meta: File = File(internalDir, "image.json")
     val props: File get() = File(root, "dev/__properties__")
     val propsTemplate: File get() = File(dir, "props.base")
     val fb: File get() = File(root, "dev/graphics/fb0")
@@ -87,10 +98,35 @@ object ImageStore {
 
     @Synchronized fun save(ctx: Context, img: GuestImage) {
         val p = VmPaths(ctx, img.id)
-        p.dir.mkdirs()
-        val tmp = File(p.dir, "image.json.tmp")
+        // only the internal stub: saving settings must not recreate a picked folder whose card is out
+        p.internalDir.mkdirs()
+        val tmp = File(p.internalDir, "image.json.tmp")
         tmp.writeText(img.toJson().toString(2))
         check(tmp.renameTo(p.meta)) { "Cannot save VM metadata" }
+    }
+
+    /**
+     * Points a fresh VM [id] at a storage folder inside the picked [parent] (see [VmStorageLocation]),
+     * after probing that the folder can hold a guest tree. Returns the storage directory. The caller
+     * imports into it; on failure it deletes the VM, which removes both folders.
+     */
+    fun prepareExternal(ctx: Context, id: String, name: String, parent: File): File {
+        if (!parent.isDirectory) localizedError(
+            "The chosen folder is not available: ${parent.path}", R.string.err_storage_unavailable, parent.path)
+        val probe = VmStorageLocation.probe(parent)
+        if (!probe.ok) localizedError(
+            "This folder cannot hold a ROM (no ${probe.failures.joinToString(", ")}). " +
+                "A portable SD card or USB drive usually cannot; pick internal storage or another folder.",
+            R.string.err_storage_probe, probe.failures.joinToString(", "))
+        val dest = VmStorageLocation.destinationFor(parent, name, id)
+        if (dest.exists()) localizedError(
+            "The destination folder already exists: ${dest.path}", R.string.err_storage_destination_exists, dest.path)
+        if (!dest.mkdirs() && !dest.isDirectory) localizedError(
+            "Cannot create the ROM folder: ${dest.path}", R.string.err_storage_unavailable, dest.path)
+        val stub = File(imagesDir(ctx), id).apply { mkdirs() }
+        VmStorageLocation.write(stub, dest)
+        VmStorageLocation.writeMarker(dest, id)
+        return dest
     }
 
     @Synchronized internal fun update(ctx: Context, id: String, change: (GuestImage) -> GuestImage): GuestImage? =
@@ -106,7 +142,14 @@ object ImageStore {
 
     /** Удаляет каталог образа, не проходя по символьным ссылкам наружу. */
     fun delete(ctx: Context, id: String) {
-        wipe(VmPaths(ctx, id).dir)
+        val p = VmPaths(ctx, id)
+        if (p.isExternal) {
+            // only wipe a picked folder that is really this VM's (marker), never a foreign folder a
+            // stale pointer might name; a missing card simply leaves nothing to wipe
+            if (VmStorageLocation.markerMatches(p.dir, id) ||
+                (File(p.dir, "root").isDirectory && p.dir.name.endsWith("-$id"))) wipe(p.dir)
+        }
+        wipe(p.internalDir)
         CameraEmuStore.deleteFiles(ctx.filesDir, id)   // the camera manager's routes and imported pictures and videos
     }
 
@@ -117,10 +160,15 @@ object ImageStore {
      */
     fun clone(ctx: Context, src: GuestImage, name: String, copyData: Boolean, customSettings: VmSettings? = null, cancelled: () -> Boolean = { false }, progress: (String) -> Unit): GuestImage {
         val from = VmPaths(ctx, src.id)
+        if (!from.storageAvailable) localizedError(
+            "The ROM folder is not available: ${from.dir.path}", R.string.err_storage_unavailable, from.dir.path)
         val need = du(from.root) + du(File(from.root, "system").canonicalFile).takeIf { File(from.root, "system").canonicalPath != File(from.root, "system").path } .let { it ?: 0 }
-        val free = imagesDir(ctx).usableSpace
+        // a container of an external ROM is made next to it (same picked folder); it can be moved later
+        val parent = if (from.isExternal) from.dir.parentFile?.parentFile else null
+        val free = (parent ?: imagesDir(ctx)).usableSpace
         if (need + (200L shl 20) > free) localizedError("not enough space: need ${need shr 20} MB, free ${free shr 20} MB", R.string.err_not_enough_space_need_mb_free, need shr 20, free shr 20)
         val id = newId(ctx)
+        if (parent != null) prepareExternal(ctx, id, name, parent)
         val to = VmPaths(ctx, id)
         try {
             to.root.mkdirs()
@@ -166,8 +214,127 @@ object ImageStore {
             save(ctx, img)
             return img
         } catch (t: Throwable) {
-            wipe(to.dir)
+            delete(ctx, id)
             throw t
+        }
+    }
+
+    /**
+     * Moves an installed ROM to another place: [destinationParent] is a folder the person picked (the
+     * ROM lands in `AEmulatorPlus/<name>-<id>/` inside it), or null for internal storage.
+     *
+     * The copy goes to a staging folder first and is verified by file/byte/link counts; the registry
+     * pointer is switched only once the copy is complete, and the old folder is removed last. Any
+     * failure before the switch leaves the ROM exactly where it was. Refuses while any VM is running
+     * (the storage lease), when the destination cannot hold a guest tree ([VmStorageLocation.probe]),
+     * and when source and destination contain each other.
+     */
+    fun move(
+        ctx: Context,
+        img: GuestImage,
+        destinationParent: File?,
+        cancelled: () -> Boolean = { false },
+        progress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): GuestImage {
+        VmStorageLease(ctx.filesDir).use { lease ->
+            lease.acquire()
+            GuestStorageWriters.requireIdle(ctx)
+            val from = VmPaths(ctx, img.id)
+            if (!from.storageAvailable) localizedError(
+                "The ROM folder is not available: ${from.dir.path}", R.string.err_storage_unavailable, from.dir.path)
+            val toInternal = destinationParent == null
+            val finalDir = if (toInternal) from.internalDir
+                else VmStorageLocation.destinationFor(destinationParent!!, img.name, img.id)
+            if (VmStorageLocation.canonical(finalDir) == VmStorageLocation.canonical(from.dir)) return img
+            if (!toInternal) {
+                if (!destinationParent!!.isDirectory) localizedError(
+                    "The chosen folder is not available: ${destinationParent.path}",
+                    R.string.err_storage_unavailable, destinationParent.path)
+                if (VmStorageLocation.isSameOrInside(finalDir, from.dir) ||
+                    VmStorageLocation.isSameOrInside(from.dir, finalDir)) localizedError(
+                    "The destination is inside the ROM folder (or the other way round): ${finalDir.path}",
+                    R.string.err_storage_destination_exists, finalDir.path)
+                if (finalDir.exists()) localizedError(
+                    "The destination folder already exists: ${finalDir.path}",
+                    R.string.err_storage_destination_exists, finalDir.path)
+                val probe = VmStorageLocation.probe(destinationParent)
+                if (!probe.ok) localizedError(
+                    "This folder cannot hold a ROM (no ${probe.failures.joinToString(", ")}). " +
+                        "A portable SD card or USB drive usually cannot; pick internal storage or another folder.",
+                    R.string.err_storage_probe, probe.failures.joinToString(", "))
+            }
+            val exclude = if (from.isExternal) emptySet() else VmStorageLocation.STUB_NAMES
+            val stats = VmStorageLocation.treeStats(from.dir, exclude)
+            val free = (if (toInternal) imagesDir(ctx) else destinationParent!!).usableSpace
+            if (stats.bytes + (200L shl 20) > free) localizedError(
+                "not enough space: need ${stats.bytes shr 20} MB, free ${free shr 20} MB",
+                R.string.err_not_enough_space_need_mb_free, stats.bytes shr 20, free shr 20)
+            if (toInternal) {
+                // the stub must not already hold a second copy of anything that is coming back
+                val clash = from.dir.listFiles().orEmpty()
+                    .map { it.name }.filter { it !in VmStorageLocation.STUB_NAMES }
+                    .firstOrNull { File(from.internalDir, it).exists() }
+                if (clash != null) localizedError(
+                    "The destination folder already exists: ${File(from.internalDir, clash).path}",
+                    R.string.err_storage_destination_exists, File(from.internalDir, clash).path)
+            }
+
+            val stagingParent = if (toInternal) imagesDir(ctx) else finalDir.parentFile!!
+            stagingParent.mkdirs()
+            val staging = File(stagingParent, ".aemu-move-${img.id}-${System.nanoTime().toString(36)}")
+            try {
+                val copied = VmStorageLocation.copyTree(from.dir, staging, exclude, cancelled) { progress(it, stats.bytes) }
+                if (copied.files != stats.files || copied.bytes != stats.bytes || copied.links != stats.links)
+                    throw java.io.IOException(
+                        "Move verification failed: copied ${copied.files} files/${copied.bytes} bytes/${copied.links} links, " +
+                            "expected ${stats.files}/${stats.bytes}/${stats.links}")
+                if (cancelled()) throw java.io.IOException("cancelled")
+                if (toInternal) {
+                    val moved = ArrayList<File>()
+                    try {
+                        staging.listFiles().orEmpty().forEach { child ->
+                            val target = File(from.internalDir, child.name)
+                            if (!child.renameTo(target))
+                                throw java.io.IOException("Cannot move ${child.name} into internal storage")
+                            moved += target
+                        }
+                        VmStorageLocation.write(from.internalDir, null)
+                    } catch (t: Throwable) {
+                        moved.forEach { wipe(it) }
+                        runCatching { VmStorageLocation.write(from.internalDir, from.dir) }
+                        throw t
+                    }
+                } else {
+                    finalDir.parentFile?.mkdirs()
+                    if (!staging.renameTo(finalDir)) {
+                        // staging and final share a parent, so this is a plain rename; if the filesystem
+                        // still refuses, copy once more rather than leaving a half-moved ROM
+                        VmStorageLocation.copyTree(staging, finalDir, cancelled = cancelled)
+                    }
+                    VmStorageLocation.writeMarker(finalDir, img.id)
+                    try {
+                        VmStorageLocation.write(from.internalDir, finalDir)
+                    } catch (t: Throwable) {
+                        wipe(finalDir)
+                        throw t
+                    }
+                }
+            } finally {
+                if (staging.exists()) wipe(staging)
+            }
+            // switched: the old folder goes last; a failure here leaves a spare copy, not a broken ROM
+            if (from.isExternal) {
+                if (VmStorageLocation.markerMatches(from.dir, img.id) ||
+                    (File(from.dir, "root").isDirectory && from.dir.name.endsWith("-${img.id}"))) wipe(from.dir)
+            } else {
+                from.dir.listFiles().orEmpty()
+                    .filter { it.name !in VmStorageLocation.STUB_NAMES }
+                    .forEach { wipe(it) }
+            }
+            val updated = img.copy(sizeBytes = du(finalDir))
+            save(ctx, updated)
+            progress(stats.bytes, stats.bytes)
+            return updated
         }
     }
 

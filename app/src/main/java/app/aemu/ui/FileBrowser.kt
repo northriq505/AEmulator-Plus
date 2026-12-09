@@ -330,10 +330,15 @@ internal fun FileBrowserDialog(
     onSystemPicker: () -> Unit,
     saveName: String? = null,
     folders: Boolean = false,
+    /** Modified for AEmulator Plus (2026-12-09): pick a folder itself (a ROM's home); files are inert,
+     * the bottom bar confirms the open folder or makes a new one in it. No system picker: a document
+     * tree URI is not a real path the guest runner could use. */
+    folderOnly: Boolean = false,
 ) {
     val saving = saveName != null
     var fileName by remember { mutableStateOf(saveName.orEmpty()) }
     var replacing by remember { mutableStateOf<File?>(null) }
+    var newFolderName by remember { mutableStateOf<String?>(null) }
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(FileAccess.granted(ctx)) }
     val life = LocalLifecycleOwner.current
@@ -395,7 +400,7 @@ internal fun FileBrowserDialog(
                     Column(Modifier.weight(1f)) {
                         Text(
                             dir?.let { d -> places.firstOrNull { it.dir == d }?.label ?: d.name.ifEmpty { d.path } }
-                                ?: stringResource(if (saving) R.string.fb_title_save else if (multiple) R.string.fb_title_multi else R.string.fb_title_single),
+                                ?: stringResource(if (folderOnly) R.string.storage_choose_folder else if (saving) R.string.fb_title_save else if (multiple) R.string.fb_title_multi else R.string.fb_title_single),
                             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (dir != null) Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                             overflow = TextOverflow.StartEllipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -404,11 +409,12 @@ internal fun FileBrowserDialog(
                         if (searching) query = "" // a tap on the icon while searching closes the field
                         searching = !searching
                     }) { Icon(Icons.Rounded.Search, stringResource(R.string.fb_search)) }
-                    TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
+                    if (!folderOnly) TextButton(onClick = onSystemPicker) { Text(stringResource(R.string.fb_system_picker)) }
                 }
 
                 if (!granted) {
-                    AccessPane(onGranted = { granted = FileAccess.granted(ctx) }, onSystemPicker = onSystemPicker)
+                    AccessPane(onGranted = { granted = FileAccess.granted(ctx) },
+                        onSystemPicker = if (folderOnly) onDismiss else onSystemPicker)
                 } else {
                     if (searching && dir != null) {
                         val focus = remember { FocusRequester() }
@@ -454,13 +460,63 @@ internal fun FileBrowserDialog(
                             // like a file manager: a tap imports at once, unless files are being selected; press and hold starts selecting
                             // (save mode: a tap on a file takes its name, to be replaced)
                             onFile = { e ->
-                                if (saving) fileName = e.name
+                                if (folderOnly) Unit
+                                else if (saving) fileName = e.name
                                 else if (multiple && selected.isNotEmpty()) toggle(e)
                                 else onPicked(listOf(Uri.fromFile(e.file)))
                             },
-                            onHold = { e -> if (multiple && !saving) toggle(e) })
+                            onHold = { e -> if (multiple && !saving && !folderOnly) toggle(e) })
                     }
 
+                    if (folderOnly && dir != null) {
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(dir.name.ifEmpty { dir.path }, style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(dir.path, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                    overflow = TextOverflow.StartEllipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = { newFolderName = "" }) {
+                                Text(stringResource(R.string.folder_new))
+                            }
+                            Button(onClick = {
+                                if (!dir.canWrite()) android.widget.Toast.makeText(
+                                    ctx, R.string.fb_not_writable, android.widget.Toast.LENGTH_LONG).show()
+                                else onPicked(listOf(Uri.fromFile(dir)))
+                            }) { Text(stringResource(R.string.storage_use_folder)) }
+                        }
+                    }
+                    newFolderName?.let { initial ->
+                        var name by remember { mutableStateOf(initial) }
+                        val valid = name.trim().isNotEmpty() && !name.contains('/') &&
+                            name.trim() != "." && name.trim() != ".."
+                        AlertDialog(
+                            onDismissRequest = { newFolderName = null },
+                            title = { Text(stringResource(R.string.folder_new)) },
+                            text = {
+                                OutlinedTextField(value = name, onValueChange = { name = it },
+                                    singleLine = true, label = { Text(stringResource(R.string.name)) })
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { newFolderName = null }) {
+                                    Text(stringResource(R.string.cancel))
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(enabled = valid && dir != null, onClick = {
+                                    val target = File(dir, name.trim())
+                                    newFolderName = null
+                                    if (target.isDirectory || target.mkdirs()) go(target)
+                                    else android.widget.Toast.makeText(
+                                        ctx, R.string.fb_not_writable, android.widget.Toast.LENGTH_LONG).show()
+                                }) { Text(stringResource(R.string.save)) }
+                            },
+                        )
+                    }
                     if (saving && dir != null) {
                         HorizontalDivider()
                         val name = fileName.trim()
@@ -728,4 +784,22 @@ fun rememberSaveFilePicker(mime: String = "*/*", onResult: (Uri?) -> Unit): Save
         )
     }
     return remember { SaveFilePicker { name -> if (AppPrefs.builtinBrowser(ctx)) browserName = name else system.launch(name) } }
+}
+
+/**
+ * Added for AEmulator Plus (2026-12-09): pick a folder itself, as a real [File] — a ROM's home on an
+ * SD card, a USB drive or anywhere else. Always the built-in browser (a system document tree is not a
+ * path the guest runner can use); [onResult] gets null when dismissed.
+ */
+@Composable
+fun rememberFolderPicker(onResult: (File?) -> Unit): FilePicker {
+    val result by rememberUpdatedState(onResult)
+    var browser by remember { mutableStateOf(false) }
+    if (browser) FileBrowserDialog(
+        multiple = false, folderOnly = true,
+        onDismiss = { browser = false; result(null) },
+        onPicked = { browser = false; result(it.firstOrNull()?.path?.let(::File)) },
+        onSystemPicker = { browser = false; result(null) },
+    )
+    return remember { FilePicker { browser = true } }
 }

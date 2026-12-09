@@ -12,6 +12,14 @@ import java.io.File
 internal object GuestStorageWriters {
     fun requireIdle(ctx: Context) {
         val proc = File("/proc").listFiles() ?: localizedError("Cannot inspect guest processes", R.string.err_cannot_inspect_guest_processes)
+        // Modified for AEmulator Plus (2026-12-09): a ROM may live in a picked folder, so its helpers'
+        // command lines name that folder instead of the internal images directory.
+        val roots = ArrayList<String>()
+        roots += ImageStore.imagesDir(ctx).path
+        roots += File(ctx.filesDir, "images").path
+        ImageStore.imagesDir(ctx).listFiles()?.forEach { stub ->
+            VmStorageLocation.read(stub)?.let { roots += it.path }
+        }
         for (entry in proc) {
             val pid = entry.name.toIntOrNull() ?: continue
             if (pid == Process.myPid()) continue
@@ -21,8 +29,7 @@ internal object GuestStorageWriters {
             if (uid != Process.myUid()) continue
             val command = try { File(entry, "cmdline").readBytes().toString(Charsets.ISO_8859_1).replace('\u0000', ' ') }
                 catch (t: Exception) { if (!entry.exists()) continue else throw t }
-            check(!(GuestWriterPolicy.matches(command, ctx.packageName, ImageStore.imagesDir(ctx).path) ||
-                    GuestWriterPolicy.matches(command, ctx.packageName, File(ctx.filesDir, "images").path))) {
+            check(roots.none { GuestWriterPolicy.matches(command, ctx.packageName, it) }) {
                 "Guest helper still running; shut down the VM first"
             }
         }

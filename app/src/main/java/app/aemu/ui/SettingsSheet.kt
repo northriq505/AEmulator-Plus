@@ -695,7 +695,8 @@ fun SettingsSheet(img: GuestImage, onDismiss: () -> Unit, onSave: (VmSettings, S
                         VmStorageLease(ctx.filesDir).use { lease ->
                             lease.acquire()
                             app.aemu.core.GuestStorageWriters.requireIdle(ctx)
-                            VmDataReset.reset(ImageStore.imagesDir(ctx), img.id) { file ->
+                            VmDataReset.reset(ImageStore.imagesDir(ctx), img.id,
+                                app.aemu.core.VmPaths(ctx, img.id).dir) { file ->
                                 val stat = android.system.Os.lstat(file.path)
                                 String.format(java.util.Locale.ROOT, "%016x %016x", stat.st_dev, stat.st_ino)
                             }

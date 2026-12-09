@@ -71,10 +71,13 @@ class Importer(
     private val ctx: Context,
     private val onProgress: (String, Float) -> Unit,
     private val log: (String) -> Unit,
+    /** Modified for AEmulator Plus (2026-12-09): a folder the person picked for this ROM (SD card / USB /
+     * anywhere), or null for internal storage. The ROM lands in `AEmulatorPlus/<name>-<id>/` inside it. */
+    private val destinationParent: File? = null,
 ) {
     private lateinit var paths: VmPaths
     private lateinit var root: File
-    private val tmp = File(ctx.cacheDir, "import").apply { mkdirs() }
+    private var tmp = File(ctx.cacheDir, "import").apply { mkdirs() }
     private var ramdisk: List<BootImage.CpioEntry>? = null
     private val MAX_RAMDISK = 64L * 1024 * 1024
     /** Bytes of a super partition read to find its geometry (the metadata slot follows, see LpMetadata.headSize). */
@@ -128,7 +131,7 @@ class Importer(
         require(sources.isNotEmpty()) { "nothing to import" }
         if (sources.any { it.name.endsWith(".aessvm", true) }) {
             if (sources.size > 1) throw LocalizedIOException("a VM archive cannot be imported together with other files", R.string.imp_archive_alone)
-            return app.aemu.core.VmArchiveStorage.restore(ctx, sources[0].uri) { path ->
+            return app.aemu.core.VmArchiveStorage.restore(ctx, sources[0].uri, destinationParent, sources[0].name) { path ->
                 if (cancelled) throw IOException("cancelled")
                 onProgress(lt(R.string.imp_restoring, path), -1f)
             }.also { onProgress(lt(R.string.import_ready), 1f) }
@@ -141,10 +144,14 @@ class Importer(
         val kept = ordered.withIndex().filter { (i, _) -> plan == null || i.toString() !in plan.skip }
         val name = kept.first().value.name
         val id = ImageStore.newId(ctx)
-        paths = VmPaths(ctx, id)
-        root = paths.root
-        root.mkdirs()
         try {
+            if (destinationParent != null) ImageStore.prepareExternal(ctx, id, name, destinationParent)
+            paths = VmPaths(ctx, id)
+            root = paths.root
+            root.mkdirs()
+            // staging next to the ROM when it lives in a picked folder, so a big import does not
+            // need the same space again in internal cache
+            if (paths.isExternal) tmp = File(paths.dir, ".import-tmp").apply { mkdirs() }
             val otaFiles = ArrayList<Source>()
             for ((n, iv) in kept.withIndex()) {
                 val s = iv.value
@@ -163,6 +170,7 @@ class Importer(
             throw t
         } finally {
             tmp.listFiles()?.forEach { deleteTree(it) }
+            if (tmp.name == ".import-tmp") tmp.delete()
         }
     }
 

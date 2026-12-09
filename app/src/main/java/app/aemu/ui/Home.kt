@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -124,6 +125,8 @@ fun MachineCard(
     onReset: () -> Unit,
     onDelete: () -> Unit,
     onMoveToFolder: (() -> Unit)? = null,
+    /** Modified for AEmulator Plus (2026-12-09): move the ROM's files to another storage location. */
+    onMoveLocation: (() -> Unit)? = null,
     active: Boolean = false,
 ) {
     val ctx = LocalContext.current
@@ -156,6 +159,8 @@ fun MachineCard(
                         onClick = { menu = false; onNewMachine() })
                     if (onMoveToFolder != null) DropdownMenuItem(text = { Text(stringResource(R.string.folder_move)) }, leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
                         onClick = { menu = false; onMoveToFolder() })
+                    if (onMoveLocation != null) DropdownMenuItem(text = { Text(stringResource(R.string.storage_move)) }, leadingIcon = { Icon(Icons.Rounded.SwapHoriz, null) },
+                        onClick = { menu = false; onMoveLocation() })
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text(stringResource(R.string.reset_data)) }, leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) },
                         onClick = { menu = false; onReset() })
