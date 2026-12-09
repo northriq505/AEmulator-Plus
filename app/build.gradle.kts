@@ -87,6 +87,9 @@ android {
 
     // skinAssets/skins: the device skin themes bundled with the app (see VmThemes.skins)
     sourceSets["main"].assets.setSrcDirs(listOf(engineOut, legalAssetsDir, file("src/main/skinAssets")))
+    // Modified for AEmulator Plus Card (northriq505 fork, 2026-12-10): upstream ships a stale duplicate
+    // PldHintsTest.kt.kt next to PldHintsTest.kt; compiling both is a redeclaration error.
+    sourceSets["test"].java.exclude("**/PldHintsTest.kt.kt")
 
     packaging {
         // исполняемые файлы движка лежат как lib*.so и должны распаковываться на диск
