@@ -1,0 +1,30 @@
+# Added for AEmulator Plus (northriq505 fork), 2026-12-10: CI build for the
+# per-ROM storage location branch. Debug APK only; the debug build uses the
+# .northriq application id suffix so it installs next to the publisher build.
+name: Build debug APK
+on:
+  push:
+    branches: [feature/per-rom-storage-location]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK platform 36
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+      - name: Unit tests (storage location)
+        run: ./gradlew :app:testDebugUnitTest --tests 'app.aemu.core.VmStorageTest' --tests 'app.aemu.core.VmDataResetTest' --console=plain
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aemulator-plus-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
