@@ -53,7 +53,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.aemu.plus" // Modified for AEmulator Plus, 2026-10-04: single variant, no clone
+        applicationId = "app.aemu.plus.northriq" // Modified for AEmulator Plus Card (northriq505 fork, 2026-12-10)
         minSdk = 26
         // 28: гостевые бинарники запускаются из каталога данных приложения (W^X для targetSdk>=29)
         //noinspection ExpiredTargetSdkVersion
@@ -79,7 +79,7 @@ android {
         }
         debug {
             // Modified for AEmulator Plus (northriq505 fork, 2026-12-10): installs next to the publisher build
-            applicationIdSuffix = ".northriq"
+            applicationIdSuffix = ""
             // тот же ключ, что у релиза: отладочная сборка ставится поверх без потери образов
             if (canSign) signingConfig = signingConfigs.getByName("release")
         }
